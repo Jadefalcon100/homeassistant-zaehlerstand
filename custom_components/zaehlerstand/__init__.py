@@ -37,12 +37,16 @@ from .const import (
     ATTR_VALUE,
     CONF_AI_TASK_ENTITY,
     CONF_ALLOW_DECREASE,
+    CONF_DECIMALS,
     CONF_METER_NUMBER,
     CONF_METER_TYPE,
     DOMAIN,
     EVENT_READING,
     MEDIA_SUBDIR,
+    METER_ELECTRICITY,
+    METER_GAS,
     METER_TYPES,
+    METER_WATER,
     SERVICE_READ_PHOTO,
     SERVICE_SET_VALUE,
 )
@@ -143,6 +147,14 @@ async def _async_reload_on_update(hass: HomeAssistant, entry: ConfigEntry) -> No
 def _option(entry: ConfigEntry, key: str, default: Any = None) -> Any:
     """Optionen haben Vorrang vor den Daten aus der Ersteinrichtung."""
     return entry.options.get(key, entry.data.get(key, default))
+
+
+def _decimals(entry: ConfigEntry) -> int:
+    """Eingestellte Nachkommastellen, sonst die typische Anzahl des Zählertyps."""
+    meter_type = entry.data[CONF_METER_TYPE]
+    if meter_type == METER_WATER:
+        return 0  # nur die schwarzen Rollen, Zeigerskalen werden nicht gelesen
+    return int(_option(entry, CONF_DECIMALS, METER_TYPES[meter_type]["decimals"]))
 
 
 # --------------------------------------------------------------------------- #
@@ -300,23 +312,80 @@ def _normalize_number(value: str | None) -> str:
     return re.sub(r"[^0-9A-Za-z]", "", value or "").upper()
 
 
-def _instructions(meter_type: str, decimals_hint: int) -> str:
+_TYPE_HINTS: dict[str, str] = {
+    METER_ELECTRICITY: (
+        "- Ein Stromzähler hat meist ein Rollenzählwerk oder eine LCD-Anzeige. "
+        "Ziffern in einem rot umrandeten Feld oder rote Ziffern sind "
+        "Nachkommastellen (kWh).\n"
+        "- Bei Zweirichtungs- oder Zweitarifzählern: Nimm den Bezug (1.8.0 bzw. "
+        "die Summe), nicht die Einspeisung (2.8.0).\n"
+    ),
+    METER_GAS: (
+        "- Ein Gaszähler hat ein Rollenzählwerk. Schwarze Rollen auf weißem bzw. "
+        "weiße Rollen auf schwarzem Grund sind ganze m³, die Rollen im roten Feld "
+        "oder mit roter Schrift (meist 3) sind Nachkommastellen.\n"
+    ),
+    METER_WATER: (
+        "- Der Zählerstand steht AUSSCHLIESSLICH auf der waagerechten Reihe "
+        "schwarzer Ziffernrollen in rechteckigen Fenstern, direkt links neben "
+        "der Einheit 'm³' (meist 5 Rollen, z. B. '00514' = 514 m³). Lies nur "
+        "diese Rollen, inklusive führender Nullen.\n"
+        "- Eine schmale senkrechte Ziffer in einem Rollenfenster ist eine 1 "
+        "(kein I und kein Strich).\n"
+        "- Die runden Zifferblätter mit roten Zeigern (x0,1 / x0,01 / x0,001 / "
+        "x0,0001) werden NICHT berücksichtigt. 'nachkomma' bleibt immer leer.\n"
+        "- Die lange Ziffernfolge auf dem Schild direkt UNTER den Rollen (ohne "
+        "Rollenfenster, meist 8 bis 12 Ziffern) ist die Zählernummer, nicht der "
+        "Zählerstand.\n"
+        "- Ignoriere das Sternrad (Durchflussanzeiger), Angaben wie Qn 2,5 m³/h, "
+        "PN 16 bar, Δp, das Eichjahr ('geeicht 2023') und den Herstellernamen.\n"
+    ),
+}
+
+
+def _instructions(meter_type: str, decimals: int, meter_number: str | None) -> str:
     label = METER_TYPES[meter_type]["label"]
     unit = METER_TYPES[meter_type]["unit"]
+    if decimals > 0:
+        frac_hint = (
+            "- 'nachkomma': die Nachkommastellen von links nach rechts, höchstens "
+            f"{decimals} Ziffern. Leer, wenn der Zähler keine hat.\n"
+        )
+    else:
+        frac_hint = "- 'nachkomma': immer leer lassen.\n"
+    number_hint = (
+        f"- Die bekannte Zählernummer dieses Zählers ist {meter_number}. Diese "
+        "Ziffernfolge ist niemals der Zählerstand.\n"
+        if meter_number
+        else ""
+    )
     return (
         f"Auf dem Foto ist ein {label} zu sehen. Lies den aktuellen Zählerstand "
-        f"in {unit} ab.\n"
-        "- Schwarze/weiße Ziffernrollen sind Vorkommastellen, rote Ziffern oder "
-        "Ziffern hinter einem Komma bzw. in einem roten Feld sind Nachkommastellen.\n"
-        "- Steht eine Ziffernrolle zwischen zwei Zahlen, nimm die kleinere.\n"
-        "- Gib den Zählerstand als Zahl mit Punkt als Dezimaltrenner zurück, "
-        f"typischerweise mit {decimals_hint} Nachkommastellen, ohne Einheit.\n"
-        "- Gib außerdem die auf dem Zähler aufgedruckte Zählernummer zurück "
-        "(oft beschriftet mit 'Nr.', 'Zähler-Nr.', 'No.' oder als Barcode-Text). "
-        "Wenn keine erkennbar ist, gib einen leeren Text zurück.\n"
+        f"in {unit} ab. Gehe sorgfältig Ziffer für Ziffer vor.\n"
+        + _TYPE_HINTS.get(meter_type, "")
+        + "- Steht eine Ziffernrolle zwischen zwei Zahlen, nimm die kleinere "
+        "(zwischen 9 und 0 ist es die 9).\n"
+        "- 'vorkomma': nur die Ziffern vor dem Komma (ganze Einheiten), genau so "
+        "viele wie Rollen vorhanden sind, inklusive führender Nullen.\n"
+        + frac_hint
+        + "- 'zaehlerstand': der komplette Stand als Zahl mit Punkt als "
+        "Dezimaltrenner, ohne Einheit.\n"
+        "- 'zaehlernummer': die aufgedruckte Zählernummer (oft beschriftet mit "
+        "'Nr.', 'Zähler-Nr.', 'No.' oder als Barcode-Text), sonst leer. Sie ist "
+        "NICHT der Zählerstand.\n"
         "- Setze 'lesbar' auf false, wenn der Zählerstand nicht sicher erkennbar ist. "
-        "Rate niemals."
+        "Rate niemals.\n"
+        + number_hint
     )
+
+
+def _compose_reading(result: dict[str, Any], decimals: int) -> float | None:
+    """Stand aus 'vorkomma'/'nachkomma' zusammensetzen, sonst 'zaehlerstand'."""
+    whole = re.sub(r"\D", "", str(result.get("vorkomma") or ""))
+    frac = re.sub(r"\D", "", str(result.get("nachkomma") or ""))[:decimals]
+    if whole:
+        return float(f"{int(whole)}.{frac or '0'}")
+    return _parse_reading(result.get("zaehlerstand"))
 
 
 async def _async_ask_ai(
@@ -336,13 +405,21 @@ async def _async_ask_ai(
     mime = mimetypes.guess_type(media_id)[0] or "image/jpeg"
     service_data: dict[str, Any] = {
         "task_name": f"Zählerstand {entry.title}",
-        "instructions": _instructions(
-            data.meter_type, METER_TYPES[data.meter_type]["decimals"]
-        ),
+        "instructions": _instructions(data.meter_type, _decimals(entry), data.meter_number),
         "structure": {
-            "zaehlerstand": {
-                "description": "Abgelesener Zählerstand, z. B. 12345.678",
+            "vorkomma": {
+                "description": "Ziffern vor dem Komma inkl. führender Nullen, z. B. 00123",
                 "required": True,
+                "selector": {"text": {}},
+            },
+            "nachkomma": {
+                "description": "Nachkommastellen von links nach rechts, z. B. 456, oder leer",
+                "required": False,
+                "selector": {"text": {}},
+            },
+            "zaehlerstand": {
+                "description": "Kompletter Zählerstand, z. B. 123.456",
+                "required": False,
                 "selector": {"text": {}},
             },
             "zaehlernummer": {
@@ -442,7 +519,7 @@ async def async_process_media(
     result = await _async_ask_ai(hass, entry, media_id, ai_entity)
 
     readable = result.get("lesbar")
-    value = _parse_reading(result.get("zaehlerstand"))
+    value = _compose_reading(result, _decimals(entry))
     if readable is False or value is None:
         raise HomeAssistantError(
             "Zählerstand konnte nicht sicher erkannt werden. Bitte ein schärferes, "

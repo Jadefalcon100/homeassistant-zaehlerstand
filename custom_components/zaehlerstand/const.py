@@ -37,7 +37,7 @@ METER_TYPES: dict[str, dict] = {
         "unit": UnitOfVolume.CUBIC_METERS,
         "device_class": SensorDeviceClass.WATER,
         "icon": "mdi:water",
-        "decimals": 3,
+        "decimals": 0,
     },
 }
 

@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_DECIMALS, METER_TYPES
+from .const import CONF_DECIMALS, METER_TYPES, METER_WATER
 from .data import ZaehlerData
 from .entity import ZaehlerEntity
 
@@ -41,9 +41,13 @@ class ZaehlerstandSensor(ZaehlerEntity, RestoreSensor):
         self._attr_device_class = meta["device_class"]
         self._attr_native_unit_of_measurement = meta["unit"]
         self._attr_icon = meta["icon"]
-        self._attr_suggested_display_precision = int(
-            entry.options.get(
-                CONF_DECIMALS, entry.data.get(CONF_DECIMALS, meta["decimals"])
+        self._attr_suggested_display_precision = (
+            0
+            if data.meter_type == METER_WATER
+            else int(
+                entry.options.get(
+                    CONF_DECIMALS, entry.data.get(CONF_DECIMALS, meta["decimals"])
+                )
             )
         )
 
